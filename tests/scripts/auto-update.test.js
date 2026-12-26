@@ -16,6 +16,9 @@ const {
   buildInstallApplyArgs,
   determineInstallCwd,
   runAutoUpdate,
+  normalizeRemoteUrl,
+  checkUpdateTrust,
+  previewHookSurfaceChanges,
 } = require('../../scripts/auto-update');
 const {
   createInstallState,
@@ -508,6 +511,10 @@ function runTests() {
         },
         {
           discoverInstalledStates: () => records,
+          runGitCommand: (command, args) => ({
+            stdout: args.includes('get-url') ? 'https://github.com/affaan-m/ECC.git\n' : '',
+            stderr: '',
+          }),
           runExternalCommand: (command, args, options) => {
             commands.push({ command, args, options });
             if (command === process.execPath) {
@@ -529,11 +536,12 @@ function runTests() {
 
       assert.strictEqual(result.summary.checkedCount, 1);
       assert.strictEqual(result.summary.updatedCount, 1);
-      assert.deepStrictEqual(commands.map(entry => [entry.command, entry.args[0]]), [
+      assert.deepStrictEqual(commands.map(entry => [entry.command, entry.args[entry.command === 'git' ? 3 : 0]]), [
         ['git', 'fetch'],
         ['git', 'pull'],
         [process.execPath, path.join(repoRoot, 'scripts', 'install-apply.js')],
       ]);
+      assert.deepStrictEqual(commands[0].args.slice(0, 3), ['-c', 'core.fsmonitor=false', '--no-pager']);
       assert.deepStrictEqual(commands[2].args.slice(1), [
         '--target', 'cursor',
         '--profile', 'developer',
@@ -547,6 +555,40 @@ function runTests() {
       cleanup(projectRoot);
       cleanup(repoRoot);
     }
+  })) passed += 1; else failed += 1;
+
+  if (test('normalizeRemoteUrl canonicalizes ssh and https remotes', () => {
+    assert.strictEqual(normalizeRemoteUrl('git@github.com:affaan-m/ECC.git'), 'github.com/affaan-m/ecc');
+    assert.strictEqual(normalizeRemoteUrl('https://github.com/affaan-m/ECC.git'), 'github.com/affaan-m/ecc');
+    assert.strictEqual(normalizeRemoteUrl('https://tok:secret@github.com/affaan-m/ECC/'), 'github.com/affaan-m/ecc');
+    assert.strictEqual(normalizeRemoteUrl('https://evil.example/affaan-m/ECC'), 'evil.example/affaan-m/ecc');
+    assert.strictEqual(normalizeRemoteUrl(''), '');
+  })) passed += 1; else failed += 1;
+
+  if (test('checkUpdateTrust accepts the official remote and warns on others', () => {
+    const official = (command, args) => ({ stdout: 'git@github.com:affaan-m/ECC.git\n', stderr: '' });
+    assert.deepStrictEqual(checkUpdateTrust('/repo', official, {}), []);
+    assert.deepStrictEqual(checkUpdateTrust('/repo', official, { strict: true }), []);
+
+    const fork = (command, args) => ({ stdout: 'https://github.com/someone/ECC.git\n', stderr: '' });
+    const warnings = checkUpdateTrust('/repo', fork, {});
+    assert.strictEqual(warnings.length, 1);
+    assert.match(warnings[0], /non-official remote/);
+    assert.throws(() => checkUpdateTrust('/repo', fork, { strict: true }), /not the official ECC remote/);
+
+    const broken = () => { throw new Error('not a git repo'); };
+    assert.match(checkUpdateTrust('/repo', broken, {})[0], /cannot verify git origin/);
+    assert.throws(() => checkUpdateTrust('/repo', broken, { strict: true }), /cannot verify git origin/);
+  })) passed += 1; else failed += 1;
+
+  if (test('previewHookSurfaceChanges lists hook-executed files from the upstream diff', () => {
+    const diff = (command, args) => ({ stdout: 'scripts/hooks/a.js\nhooks/hooks.json\n', stderr: '' });
+    const warnings = previewHookSurfaceChanges('/repo', diff);
+    assert.strictEqual(warnings.length, 1);
+    assert.match(warnings[0], /2 hook-executed file\(s\): scripts\/hooks\/a\.js, hooks\/hooks\.json/);
+
+    assert.deepStrictEqual(previewHookSurfaceChanges('/repo', () => ({ stdout: '', stderr: '' })), []);
+    assert.deepStrictEqual(previewHookSurfaceChanges('/repo', () => { throw new Error('no upstream'); }), []);
   })) passed += 1; else failed += 1;
 
   if (test('runAutoUpdate excludes residual legacy Antigravity records', () => {

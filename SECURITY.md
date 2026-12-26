@@ -130,6 +130,30 @@ lsof -iTCP:18801 -sTCP:LISTEN
 
 Compare the PID against the expected binary. Any other process on that port can intercept MCP traffic.
 
+### Plugin Root Environment Variables
+
+Hook bootstrap resolves the ECC install root from `CLAUDE_PLUGIN_ROOT`, then `CLAUDE_CONFIG_DIR` (default `~/.claude`), and executes the JavaScript found there. Treat those variables as code-execution settings:
+
+- Never set them from project-scoped configuration (a repo's `.claude/settings.json` `env` block, project `.env` loaders, or CI variables from repositories you do not control). A value pointing at an attacker-supplied directory makes every hook run that directory's code.
+- Only point them at a directory you installed yourself. The bootstrap accepts `CLAUDE_PLUGIN_ROOT` without validating its contents, so validation is your responsibility.
+- A signed-distribution check for the plugin root is not implemented; until it is, environment control of the root is equivalent to code execution.
+
+### Auto-Update Provenance
+
+`scripts/auto-update.js` runs `git pull --ff-only` in the ECC clone and reinstalls hooks from the pulled code. Provenance therefore equals trust in that clone's `origin`:
+
+- Auto-update warns when `origin` is not the official `github.com/affaan-m/ECC` remote and when an incoming update changes hook-executed files (`scripts/hooks/**`, `hooks/**`). Set `ECC_AUTO_UPDATE_STRICT=1` to refuse non-official remotes and unverifiable clones outright (recommended for managed fleets).
+- Only enable auto-update for clones whose remote and branch protection you trust; a compromised remote or local clone feeds malicious hook code into every future session.
+- Signed tags or release attestation verification are not implemented; track [releases](https://github.com/affaan-m/ECC/releases) and verify manually when updating by hand.
+
+### Hook Logs and Command History
+
+Observe hooks write command and event history under the ECC state directory with owner-only permissions (`0600` files, `0700` directories) and apply pattern-based secret redaction. Redaction is heuristic: custom token formats and personal data can persist on disk.
+
+- Locate the state directory with `node scripts/doctor.js` output or under `~/.claude` (or `CLAUDE_CONFIG_DIR`).
+- Purge history whenever a machine leaves your control, and before sharing bug reports or `doctor` output.
+- Reduce retention by deleting old log files periodically; there is no automatic expiry yet.
+
 ## Triage: suspicious `<system-reminder>` blocks
 
 ECC runs inside agent harnesses that may inject ephemeral client-side system reminders into the model input on every turn. These blocks are not automatically repository-carried payloads.

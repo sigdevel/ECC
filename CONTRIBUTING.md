@@ -164,6 +164,7 @@ Short version:
 
 - [ ] Focused on one domain/technology (not too broad)
 - [ ] Includes "When to Activate" section for auto-activation
+- [ ] Contains no instructions to bypass validations, ignore governing agent rules, hide activity, or fetch-and-execute remote code (skills are prompt-injection surface; plan-safety patterns in `tdd-workflow` are the reference)
 - [ ] Includes practical, copy-pasteable code examples
 - [ ] Shows anti-patterns (what NOT to do)
 - [ ] Under 500 lines (800 max)

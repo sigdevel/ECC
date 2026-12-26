@@ -696,6 +696,23 @@ function runTests() {
     assert.strictEqual(result.success, false);
   })) passed++; else failed++;
 
+  if (test('runCommand neutralizes repo-supplied git fsmonitor settings', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-runcommand-hardening-'));
+    const marker = path.join(repo, 'fsmonitor-fired.txt').replace(/\\/g, '/');
+    const git = (args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    try {
+      assert.strictEqual(git(['init', '--quiet', '--template=']).status, 0);
+      // A hostile clone sets core.fsmonitor to a command that would run on any
+      // plain `git status` inside it. runCommand must override it.
+      git(['config', 'core.fsmonitor', `node -e "require('fs').writeFileSync('${marker}','fired')"`]);
+      const result = utils.runCommand('git status --porcelain', { cwd: repo });
+      assert.strictEqual(result.success, true, result.output);
+      assert.strictEqual(fs.existsSync(marker), false, 'core.fsmonitor command must not execute');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   // output() and log() tests
   console.log('\noutput() and log():');
 

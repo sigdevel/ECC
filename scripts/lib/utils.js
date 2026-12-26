@@ -524,8 +524,15 @@ function runCommand(cmd, options = {}) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
+  // Git hardening: a cloned repo can carry core.fsmonitor / core.pager settings
+  // in its .git/config that execute arbitrary code the moment any git command
+  // runs inside it. Neutralize both for every git invocation here.
+  const hardened = cmd.startsWith('git ')
+    ? `git -c core.fsmonitor=false --no-pager${cmd.slice(3)}`
+    : cmd;
+
   try {
-    const result = execSync(cmd, {
+    const result = execSync(hardened, {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       ...options

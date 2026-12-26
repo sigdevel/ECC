@@ -187,6 +187,73 @@ function runExternalCommand(command, args, options = {}) {
   return result;
 }
 
+// Defense-in-depth for every git invocation against the repo being updated:
+// a cloned repo can carry core.fsmonitor / pager settings in .git/config that
+// execute code on any git command run inside it.
+const GIT_HARDENING_ARGS = ['-c', 'core.fsmonitor=false', '--no-pager'];
+
+// Normalized official remote slugs accepted without a warning in strict mode.
+const OFFICIAL_REMOTE_SLUGS = new Set(['github.com/affaan-m/ecc']);
+
+function normalizeRemoteUrl(url) {
+  let value = String(url || '').trim().toLowerCase();
+  if (!value) return '';
+  value = value.replace(/\.git$/, '');
+  const ssh = value.match(/^git@([^:]+):(.+)$/);
+  if (ssh) return `${ssh[1]}/${ssh[2]}`;
+  try {
+    const parsed = new URL(value);
+    parsed.username = '';
+    parsed.password = '';
+    return `${parsed.host.replace(/^www\./, '')}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return value;
+  }
+}
+
+// Auto-update pulls code and then reinstalls hooks from it, so the remote is a
+// code-provenance boundary. Warn on non-official remotes; refuse under
+// ECC_AUTO_UPDATE_STRICT=1 (or options.strictOrigin) so CI/managed setups fail closed.
+function checkUpdateTrust(repoRoot, runGit, { strict = false } = {}) {
+  let origin = null;
+  try {
+    origin = runGit('git', [...GIT_HARDENING_ARGS, 'remote', 'get-url', 'origin'], { cwd: repoRoot })
+      .stdout.trim();
+  } catch {
+    const message = `Auto-update: cannot verify git origin at ${repoRoot}; updates come from whatever remote is configured there.`;
+    if (strict) {
+      throw new Error(`Auto-update refused: cannot verify git origin at ${repoRoot} (strict mode).`);
+    }
+    return [message];
+  }
+  if (OFFICIAL_REMOTE_SLUGS.has(normalizeRemoteUrl(origin))) {
+    return [];
+  }
+  if (strict) {
+    throw new Error(`Auto-update refused: origin "${origin}" is not the official ECC remote (strict mode).`);
+  }
+  return [`Auto-update will pull from non-official remote "${origin}". Only auto-update clones you trust.`];
+}
+
+// Surface hook-executing changes before they are applied, so a compromised or
+// surprising upstream update is visible in the auto-update output.
+function previewHookSurfaceChanges(repoRoot, runGit) {
+  let out = '';
+  try {
+    out = runGit('git', [
+      ...GIT_HARDENING_ARGS, 'diff', '--name-only', 'HEAD', '@{upstream}',
+      '--', 'scripts/hooks', 'hooks',
+    ], { cwd: repoRoot }).stdout.trim();
+  } catch {
+    return [];
+  }
+  if (!out) return [];
+  const files = out.split(/\r?\n/).filter(Boolean);
+  if (files.length === 0) return [];
+  const shown = files.slice(0, 5).join(', ');
+  return [`Auto-update will change ${files.length} hook-executed file(s): ${shown}${files.length > 5 ? ', ...' : ''}.`];
+}
+
 function legacyMigrationWarning(record) {
   if (record.legacyLayout === 'opencode') {
     return 'Found only a legacy OpenCode ~/.opencode install-state. Run the OpenCode installer once to migrate it to the configured OpenCode directory before auto-updating.';
@@ -197,6 +264,9 @@ function legacyMigrationWarning(record) {
 function runAutoUpdate(options = {}, dependencies = {}) {
   const discover = dependencies.discoverInstalledStates || discoverInstalledStates;
   const execute = dependencies.runExternalCommand || runExternalCommand;
+  const runGit = dependencies.runGitCommand || execute;
+  const strictTrust = options.strictOrigin === true
+    || String(process.env.ECC_AUTO_UPDATE_STRICT || '').trim() === '1';
   const homeDir = options.homeDir || process.env.HOME || os.homedir();
   const projectRoot = options.projectRoot || process.cwd();
   const requestedRepoRoot = options.repoRoot ? validateRepoRoot(options.repoRoot) : null;
@@ -276,8 +346,10 @@ function runAutoUpdate(options = {}, dependencies = {}) {
   };
 
   if (!options.dryRun) {
-    execute('git', ['fetch', '--all', '--prune'], { cwd: repoRoot, env });
-    execute('git', ['pull', '--ff-only'], { cwd: repoRoot, env });
+    warnings.push(...checkUpdateTrust(repoRoot, runGit, { strict: strictTrust }));
+    execute('git', [...GIT_HARDENING_ARGS, 'fetch', '--all', '--prune'], { cwd: repoRoot, env });
+    warnings.push(...previewHookSurfaceChanges(repoRoot, runGit));
+    execute('git', [...GIT_HARDENING_ARGS, 'pull', '--ff-only'], { cwd: repoRoot, env });
   }
 
   for (const entry of validRecords) {
@@ -349,6 +421,9 @@ function printHuman(result) {
   if (result.repoRoot) {
     console.log(`Repo root: ${result.repoRoot}\n`);
   }
+  for (const warning of Array.isArray(result.warnings) ? result.warnings : []) {
+    console.log(`Warning: ${warning}`);
+  }
 
   for (const entry of result.results) {
     console.log(`- ${entry.adapter.id}`);
@@ -402,5 +477,9 @@ module.exports = {
   deriveRepoRootFromState,
   buildInstallApplyArgs,
   determineInstallCwd,
-  runAutoUpdate
+  runAutoUpdate,
+  normalizeRemoteUrl,
+  checkUpdateTrust,
+  previewHookSurfaceChanges,
+  GIT_HARDENING_ARGS
 };

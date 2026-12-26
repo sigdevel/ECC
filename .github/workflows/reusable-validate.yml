@@ -51,6 +51,9 @@ jobs:
       - name: Validate Grok marketplace source pin
         run: node scripts/ci/validate-grok-pin.js
 
+      - name: Validate MCP package pins
+        run: node scripts/ci/validate-mcp-pins.js
+
       - name: Validate workflow security
         run: node scripts/ci/validate-workflow-security.js
 
