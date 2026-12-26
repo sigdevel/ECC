@@ -20,7 +20,7 @@ test('auto-update stops after a Git subprocess is terminated by a signal', () =>
     // subprocess with a real child that receives SIGTERM, without any network.
     childProcess.spawnSync = (command, args, options) => {
       calls.push([command, ...args]);
-      if (command === 'git' && args[0] === 'fetch') {
+      if (command === 'git' && args.includes('fetch')) {
         return originalSpawn(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")'], options);
       }
       return { status: 0, stdout: '{}', stderr: '' };
@@ -35,8 +35,11 @@ test('auto-update stops after a Git subprocess is terminated by a signal', () =>
     };
     assert.throws(() => runAutoUpdate({ repoRoot: root, homeDir: path.join(root, 'home') }, {
       discoverInstalledStates: () => [record],
-    }), /git fetch.*(?:SIGTERM|failed)/);
-    assert.deepEqual(calls, [['git', 'fetch', '--all', '--prune']], 'pull and reinstall must not run after a terminated fetch');
+    }), /fetch --all --prune.*(?:SIGTERM|failed)/);
+    assert.deepEqual(calls, [
+      ['git', '-c', 'core.fsmonitor=false', '--no-pager', 'remote', 'get-url', 'origin'],
+      ['git', '-c', 'core.fsmonitor=false', '--no-pager', 'fetch', '--all', '--prune'],
+    ], 'pull and reinstall must not run after a terminated fetch');
   } finally {
     childProcess.spawnSync = originalSpawn;
     delete require.cache[modulePath];
@@ -70,7 +73,14 @@ test('the auto-update CLI reports interrupted fetch, pull, and reinstall stages 
       const fixture = JSON.parse(fs.readFileSync(process.env.ECC_AUTO_UPDATE_FIXTURE_DATA, 'utf8'));
       require(fixture.lifecycle).discoverInstalledStates = () => [fixture.record];
       childProcess.spawnSync = (command, args, options) => {
-        const stage = command === 'git' ? args[0] : 'install';
+        let stage = 'install';
+        if (command === 'git') {
+          // Git calls carry hardening flags before the subcommand, so detect
+          // the stage by content. Provenance/diff probes are not stages.
+          if (args.includes('fetch')) stage = 'fetch';
+          else if (args.includes('pull')) stage = 'pull';
+          else return { status: 0, stdout: '{}', stderr: '' };
+        }
         fs.appendFileSync(fixture.logPath, JSON.stringify(stage) + '\n');
         if (stage === process.env.ECC_AUTO_UPDATE_TEST_SIGNAL_STAGE && process.env.ECC_AUTO_UPDATE_TEST_FAILURE === 'exit') {
           return originalSpawn(process.execPath, ['-e', 'process.stderr.write("update fixture failed"); process.exit(2)'], options);
